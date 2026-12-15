@@ -121,6 +121,29 @@ uv run ./01-preprocess.py /path/to/eltetrado/json/ --output onquadro-aligner.jso
 
 The input directory should contain ElTetrado JSON output files (one per PDB assembly). The output is a JSON file where each row describes a unique single-chain G-only quadruplex pattern.
 
+### Incremental update from the server DSSR cache
+
+`03-update.py` reuses the expensive DSSR analyses stored on `onquadro.cs.put.poznan.pl`, runs a current ElTetrado on the structures that may contain a quadruplex, and builds a versioned database generation:
+
+```bash
+uv run ./03-update.py --host onquadro.cs.put.poznan.pl \
+    --data-dir /mnt/data-ssd/tzok/onquadro-update
+```
+
+The first run mirrors the DSSR JSON cache and classifies it locally. mmCIF files are fetched only for structures classified as possible quadruplexes (or for unrecognised DSSR variants, which are processed conservatively). ElTetrado is installed in an environment recorded by its source commit and dependency freeze. Successful per-structure analyses are cached by their input contents and engine identity.
+
+Later runs reuse every unchanged analysis. A changed DSSR/JSON or mmCIF invalidates only that structure; a different ElTetrado commit or environment invalidates all analyses, as different code may change every result. Changes to `01-preprocess.py` rebuild only the database from existing analyses. A failed structure leaves no new generation, and rerunning retries only work that did not succeed.
+
+Without `--apply` the new generation is left under `--data-dir/generations` for inspection. With `--apply`, the completed and validated database atomically replaces `--output` (by default `onquadro-aligner.json`). `--eltetrado-source pypi` selects the latest PyPI release instead of GitHub `main`; `--no-prefilter` processes every DSSR input for an audit run.
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+The default tests use synthetic DSSR inputs and a local fake transport/ElTetrado runner; they do not require network access or the server.
+
 ## How it works
 
 1. **Preprocessing** (`01-preprocess.py`) — Reads ElTetrado JSON files, extracts single-chain all-G quadruplexes, and deduplicates them into a compact pattern database. Each entry stores the QRS codes, QRS characters, linker descriptions (tract sequences between tetrads), source filenames, a `g4c` field with g4composer geometry (`orient`, `rise`, `twist`, `path`) read from the paired `.inp` file (attached only when the `.inp` path is consistent with the entry's own QRS — assemblies containing several single-chain quadruplexes share one `.inp`), and a `loops` field with the ElTetrado loop topology and gap indices (only for canonical 3-loop folds).
