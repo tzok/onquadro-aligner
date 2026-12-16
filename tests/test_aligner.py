@@ -41,6 +41,40 @@ def test_inconsistent_g4composer_path_is_rejected():
     assert find.gaps_from_path(entry) is None
 
 
+def test_template_chi_sugar_copied_for_aligned_positions_only():
+    template_sequence = "ACGTTGAAGCCGGG"
+    obj = {
+        "qrs": [1, 1, 1, 1],
+        "description": ["AC", "TT", "AA", "CC", "GG"],
+        "g4c": {
+            "sequence": template_sequence.lower(),
+            "chi": "0123456789abcd",
+            "sugar": "ABCDEFGHIJKLMN",
+        },
+    }
+    query = "ATGTTGAGCCCGGG"
+    combination = (2, 5, 7, 11)
+    chi, sugar = find.template_annotations(query, combination, obj)
+
+    # Prefix substitution, tetrad Gs, and the deletion in "A" vs "AA".
+    assert chi[:8] == "01234568"
+    assert sugar[:8] == "ABCDEFGI"
+    # One of the three inserted Cs must remain unannotated.
+    assert chi[8:11].count(".") == 1
+    assert set(chi[8:11]) - {"."} == {"9", "a"}
+    # Suffix and final tetrad G.
+    assert chi[11:] == "bcd"
+    assert sugar[11:] == "LMN"
+
+
+def test_missing_template_annotations_fall_back_to_dots():
+    obj = {"qrs": [1, 1, 1, 1], "description": ["A", "", "", "", ""], "g4c": {}}
+    assert find.template_annotations("AGGGA", (1, 2, 3, 4), obj) == (
+        ".....",
+        ".....",
+    )
+
+
 def test_derive_topology_uses_exported_column_direction():
     entry = {
         "qrs": [1, 2, 3, 4] * 4,

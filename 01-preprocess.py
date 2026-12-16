@@ -9,8 +9,31 @@ import pandas as pd
 from tqdm import tqdm
 
 
+QRS_LETTERS = "QRSTUVWXYZABCDEFGHIJKLMNOP"
+
+
 def chain_id(full_name):
     return full_name.split(".")[0]
+
+
+def normalize_qrs_chars(qrs, qrs_chars):
+    """Use canonical tetrad letters, assigned in first-appearance order.
+
+    The original letters only label tetrads (already identified by ``qrs``),
+    while their case carries orientation information. Map every distinct
+    tetrad code to the next canonical letter and retain per-position case.
+    """
+    letters_by_code = {}
+    normalized = []
+    for code, char in zip(qrs, qrs_chars):
+        if code not in letters_by_code:
+            index = len(letters_by_code)
+            if index >= len(QRS_LETTERS):
+                raise ValueError(f"Too many tetrads for QRS notation: {index + 1}")
+            letters_by_code[code] = QRS_LETTERS[index]
+        letter = letters_by_code[code]
+        normalized.append(letter.lower() if char.islower() else letter)
+    return tuple(normalized)
 
 
 def map_qrs_characters(data):
@@ -94,7 +117,7 @@ def parse_g4composer_inp(path):
                 if {"orient", "rise", "twist", "path"}.issubset(fields):
                     entries.append(fields)
                 fields = {}
-            if key in ("orient", "rise", "twist", "path"):
+            if key in ("orient", "rise", "twist", "path", "sequence", "chi", "sugar"):
                 fields[key] = value
     if {"orient", "rise", "twist", "path"}.issubset(fields):
         entries.append(fields)
@@ -350,6 +373,7 @@ def main():
                 qrs_chars = tuple(char for char in qrs_chars if char != ".")
                 assert len(qrs) == len(tetrads) * 4
                 assert len(qrs_chars) == len(tetrads) * 4
+                qrs_chars = normalize_qrs_chars(qrs, qrs_chars)
 
                 key = (
                     chain_molecules[chain],

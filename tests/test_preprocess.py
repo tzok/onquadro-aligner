@@ -16,6 +16,26 @@ def load_preprocess():
 preprocess = load_preprocess()
 
 
+def test_qrs_characters_are_normalised_by_first_appearance_preserving_case():
+    qrs = (2, 1, 1, 2, 3)
+    original = ("x", "Q", "r", "X", "s")
+    assert preprocess.normalize_qrs_chars(qrs, original) == (
+        "q",
+        "R",
+        "r",
+        "Q",
+        "s",
+    )
+    other = ("u", "W", "v", "U", "t")
+    assert preprocess.normalize_qrs_chars(qrs, other) == (
+        "q",
+        "R",
+        "r",
+        "Q",
+        "s",
+    )
+
+
 def test_dot_bracket_mapping_skips_gap_placeholders():
     data = {
         "nucleotides": [
