@@ -21,6 +21,7 @@ RESULT_COLUMNS = [
     "Bulges",
     "Linker distance",
     "Viability",
+    "Viability explanation",
     "Loop lengths",
     "Topology",
     "Input sequence",
@@ -207,52 +208,130 @@ _RULES = [
 ]
 
 
-def viability(l1, l2, l3, topology, n_tetrads):
-    """Score whether a query fold is viable per gkag435 topological rules.
+@dataclass(frozen=True)
+class ViabilityAssessment:
+    label: str
+    code: str
+    explanation: str
 
-    Implements hard geometric constraints, then a single rules table
-    (first-match-wins) covering Table 3 lookup, two-tetrad paper rules,
-    tetrad-count adjustments, and general fallbacks. Returns one of
-    ``viable``/``marginal``/``not_viable``/``unknown``/``n/a``.
-    """
+
+def viability_assessment(l1, l2, l3, topology, n_tetrads):
+    """Score a query fold and retain the reason for the decision."""
     if n_tetrads < 2:
-        return "n/a"
+        return ViabilityAssessment(
+            "n/a",
+            "too_few_tetrads",
+            f"The match has {n_tetrads} tetrad(s); viability rules need at least two.",
+        )
 
     a, b, c = _clamp(l1), _clamp(l2), _clamp(l3)
     types = loop_type_pattern(topology)
     classes = classify_topology(topology)
+    loop_lengths = f"{l1}-{l2}-{l3}"
 
     # --- Hard constraints (geometric impossibilities) ---
-    for length, loop_type in zip((l1, l2, l3), types):
+    violations = []
+    for index, (length, loop_type) in enumerate(
+        zip((l1, l2, l3), types, strict=True), 1
+    ):
         if length <= 1 and loop_type != "p":
-            return "not_viable"
-    for length, loop_type in zip((l1, l2, l3), types):
+            violations.append(
+                f"loop {index} is non-propeller and only {length} nt long; "
+                "0-1 nt loops must be propeller"
+            )
         if loop_type == "d" and length < 4:
-            return "not_viable"
-    if n_tetrads >= 4 and any(length <= 1 for length in (l1, l2, l3)):
-        return "not_viable"
+            violations.append(
+                f"loop {index} is diagonal and {length} nt long; "
+                "diagonal loops require at least 4 nt"
+            )
+    if n_tetrads >= 4:
+        for index, length in enumerate((l1, l2, l3), 1):
+            if length <= 1:
+                violations.append(
+                    f"loop {index} has {length} nt; four-tetrad stems require "
+                    "propeller loops of at least 2 nt"
+                )
+    if violations:
+        return ViabilityAssessment(
+            "not_viable", "hard_constraint", "; ".join(violations) + "."
+        )
 
     # --- Two-1-nt-loops rule: topology must be parallel ---
     short_count = sum(1 for length in (l1, l2, l3) if length <= 1)
     if short_count >= 2:
         if "parallel" in classes:
-            return "viable"
-        return "not_viable"
+            return ViabilityAssessment(
+                "viable",
+                "two_short_loops_parallel",
+                f"With loop lengths {loop_lengths}, at least two loops are 0-1 nt; "
+                "the all-parallel topology permits this.",
+            )
+        return ViabilityAssessment(
+            "not_viable",
+            "two_short_loops_not_parallel",
+            f"With loop lengths {loop_lengths}, at least two loops are 0-1 nt; "
+            f"such folds must be parallel, but {topology or 'this topology'} is not.",
+        )
 
     # --- d+pd / d-pd explicit rule ---
     if topology in ("d+pd", "d-pd"):
-        return "viable" if a == 4 and c == 4 else "not_viable"
+        if a == 4 and c == 4:
+            return ViabilityAssessment(
+                "viable",
+                "dpd_rule",
+                "The two-tetrad d+pd/d-pd rule accepts outer loop lengths of 4 nt.",
+            )
+        return ViabilityAssessment(
+            "not_viable",
+            "dpd_rule",
+            f"For {topology}, the two-tetrad rule requires outer loops of 4 nt "
+            f"(observed {loop_lengths}).",
+        )
 
     # --- Unrecognized topology (e.g. dpl — not observed) ---
     if not classes:
-        return "unknown"
+        return ViabilityAssessment(
+            "unknown",
+            "unrecognised_topology",
+            f"The topology {topology or '(not determined)'} is not covered by the "
+            "published folding rules.",
+        )
 
     # --- Rules table (first-match-wins) ---
+    class_names = ", ".join(sorted(classes))
     for rule in _RULES:
         if rule.matches(a, b, c, classes, n_tetrads):
-            return rule.decision
+            if rule.decision == "viable":
+                explanation = (
+                    f"For {n_tetrads} tetrads, loop lengths {loop_lengths} and "
+                    f"topology {topology} ({class_names}) fall in a preferred "
+                    "region of the published rules."
+                )
+            elif rule.decision == "marginal":
+                explanation = (
+                    f"For {n_tetrads} tetrads, loop lengths {loop_lengths} and "
+                    f"topology {topology} ({class_names}) fall in an equilibrium/mix "
+                    "or less-favoured region rather than the preferred region."
+                )
+            else:
+                explanation = (
+                    f"For {n_tetrads} tetrads, loop lengths {loop_lengths} and "
+                    f"topology {topology} ({class_names}) do not match a region "
+                    "permitted by the published rules."
+                )
+            return ViabilityAssessment(rule.decision, "rule_table", explanation)
 
-    return "unknown"
+    return ViabilityAssessment(
+        "unknown",
+        "no_rule",
+        f"No rule covers loop lengths {loop_lengths} with topology "
+        f"{topology} and {n_tetrads} tetrads.",
+    )
+
+
+def viability(l1, l2, l3, topology, n_tetrads):
+    """Return only the viability label (see viability_assessment for reasons)."""
+    return viability_assessment(l1, l2, l3, topology, n_tetrads).label
 
 
 def compute_query_loops(combination, gaps):
@@ -413,8 +492,25 @@ def derive_topology(obj, gaps):
     return "".join(types)
 
 
-def assess_viability(obj, combination, n_tetrads):
-    """Return (viability_label, loop_lengths_str, topology_str, zero_count)."""
+def template_sequence(obj):
+    """Reconstruct the full template sequence from description and QRS."""
+    parts = []
+    for i, segment in enumerate(obj["description"]):
+        parts.append(segment)
+        if i < len(obj["qrs"]):
+            parts.append("G")
+    return "".join(parts)
+
+
+def is_template_sequence(obj, sequence):
+    def canonical(text):
+        return text.upper().replace("U", "T")
+
+    return canonical(sequence) == canonical(template_sequence(obj))
+
+
+def assess_viability_detailed(obj, combination, n_tetrads, sequence=None):
+    """Return viability values plus the assessment explaining the label."""
     loops = obj.get("loops")
     topology = loops["topology"] if loops else ""
     description = obj["description"]
@@ -425,11 +521,22 @@ def assess_viability(obj, combination, n_tetrads):
     if gaps is None:
         gaps = infer_gaps_from_qrs(obj["qrs"])
         if len(gaps) != 3:
-            return "n/a", "", "", 0
+            assessment = ViabilityAssessment(
+                "n/a",
+                "gaps_unavailable",
+                "Loop positions could not be determined from the template path "
+                "or footprint.",
+            )
+            return "n/a", "", "", 0, assessment
 
     lengths = compute_query_loops(combination, gaps)
     if lengths is None:
-        return "not_viable", "", topology, 0
+        assessment = ViabilityAssessment(
+            "not_viable",
+            "loop_lengths_unavailable",
+            "Loop lengths could not be computed from the selected G positions.",
+        )
+        return "not_viable", "", topology, 0, assessment
     lengths_str = "-".join(str(length) for length in lengths)
 
     # A 0-nt query connector violates the fold only where the template's own
@@ -442,7 +549,28 @@ def assess_viability(obj, combination, n_tetrads):
         if length == 0 and description[gap + 1] != ""
     )
     if zero_count:
-        return "not_viable", lengths_str, topology, zero_count
+        assessment = ViabilityAssessment(
+            "not_viable",
+            "missing_required_loop",
+            "The query gives 0 nt for at least one loop at which the template "
+            "requires nucleotides.",
+        )
+        return "not_viable", lengths_str, topology, zero_count, assessment
+
+    # An observed template reproduced with its exact sequence is viable by
+    # construction; heuristic loop-length preferences do not override a fold
+    # that exists experimentally (e.g. a 3-nt diagonal loop or 3x3x3 parallel).
+    if sequence is not None and is_template_sequence(obj, sequence):
+        if not topology:
+            topology = derive_topology(obj, gaps) or ""
+        assessment = ViabilityAssessment(
+            "viable",
+            "exact_template",
+            "The query sequence is identical to the matched template sequence, "
+            "so this fold is observed experimentally. Heuristic loop-length "
+            "rules were not applied.",
+        )
+        return "viable", lengths_str, topology, zero_count, assessment
 
     # The 3-loop viability rules need a canonical fold: exactly three
     # required (non-empty template) loops, and every native 0-nt template
@@ -457,9 +585,26 @@ def assess_viability(obj, combination, n_tetrads):
         if not topology:
             topology = derive_topology(obj, gaps) or ""
         if topology:
-            label = viability(*required_lengths, topology, n_tetrads)
-            return label, lengths_str, topology, zero_count
-    return "unknown", lengths_str, topology, zero_count
+            assessment = viability_assessment(*required_lengths, topology, n_tetrads)
+            return (
+                assessment.label,
+                lengths_str,
+                topology,
+                zero_count,
+                assessment,
+            )
+    assessment = ViabilityAssessment(
+        "unknown",
+        "noncanonical",
+        "Viability rules require a canonical fold with exactly three required "
+        "loops; this match has a different connector structure.",
+    )
+    return "unknown", lengths_str, topology, zero_count, assessment
+
+
+def assess_viability(obj, combination, n_tetrads, sequence=None):
+    """Return (viability_label, loop_lengths_str, topology_str, zero_count)."""
+    return assess_viability_detailed(obj, combination, n_tetrads, sequence)[:4]
 
 
 @functools.cache
@@ -912,8 +1057,8 @@ def match_quadruplexes(
 
     for (files, n), (score_tract, linker_distance, obj, combination) in best.items():
         rendered_qrs = qrs_line(len(sequence), combination, tuple(obj["qrs_chars"]))
-        v_label, v_lengths, v_topology, zero_count = assess_viability(
-            obj, combination, n
+        v_label, v_lengths, v_topology, zero_count, v_assessment = (
+            assess_viability_detailed(obj, combination, n, sequence)
         )
         bulges = obj.get("bulges") or [0, 0, 0, 0]
         query_chi, query_sugar = template_annotations(sequence, combination, obj)
@@ -928,6 +1073,7 @@ def match_quadruplexes(
                 "bulge_sum": sum(bulges),
                 "Linker distance": linker_distance,
                 "Viability": v_label,
+                "Viability explanation": v_assessment.explanation,
                 "Loop lengths": v_lengths,
                 "Topology": v_topology,
                 "zero_count": zero_count,
@@ -944,7 +1090,7 @@ def match_quadruplexes(
     return result
 
 
-def print_results(result):
+def print_results(result, explain=False):
     if not result:
         print("No matches found.")
         return
@@ -956,6 +1102,11 @@ def print_results(result):
             continue
         printed_qrs.add(row["QRS"])
         print(row["QRS"])
+        if explain:
+            print(
+                f"  {row['Viability']}: {row['Viability explanation']} "
+                f"[{row['template']}]"
+            )
 
 
 def main():
@@ -991,6 +1142,11 @@ def main():
     parser.add_argument(
         "--g4composer-output-dir",
         help="Directory where g4composer .inp files are written (one per matched template)",
+    )
+    parser.add_argument(
+        "--explain",
+        action="store_true",
+        help="Print the reason for each match's viability rating",
     )
     parser.add_argument(
         "--jobs",
@@ -1054,7 +1210,7 @@ def main():
             row["Linker distance"],
         )
     )
-    print_results(result)
+    print_results(result, explain=args.explain)
 
     if args.output_csv:
         pd.DataFrame(result, columns=RESULT_COLUMNS).to_csv(

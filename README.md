@@ -59,6 +59,7 @@ By default, the search tries **every tetrad count present in the database** (not
 | `--tetrad-count N`           | Look for exactly N tetrads instead of searching every tetrad count the database supports |
 | `--list-all-quadruplex`      | Show all matching file names instead of only one per hit |
 | `--output-csv FILE`          | Write detailed results (incl. viability) to a CSV file  |
+| `--explain`                  | Print the reason behind each viability rating            |
 | `--g4composer-output-dir DIR`| Write g4composer `.inp` files (one per matched template) |
 | `--jobs N`                   | Number of parallel workers (default: all CPUs)           |
 | `--input FILE`               | Use a different preprocessed JSON database               |
@@ -89,7 +90,7 @@ The `# score` line prepends the aligner's tract distance, linker score, and **vi
 
 ### Viability scoring
 
-Each match is assessed for **topological viability** based on rules from two studies of intramolecular G-quadruplex folding:
+Each match is assessed for **topological viability** based on rules from two studies of intramolecular G-quadruplex folding. A query whose full sequence is identical to the matched template's sequence is always `viable`—an experimentally observed fold is not rejected by the heuristic loop-length preferences below. The rules apply to non-identical queries:
 
 1. **Hard geometric constraints** (gkag435): 0–1 nt loops must be propeller; diagonal loops require ≥4 nts; 4-tetrad stems need ≥2-nt propeller loops.
 2. **Two-1-nt-loops rule** (gkag435): when two loops are 1-nt long, the topology must be parallel (all propeller).
@@ -104,6 +105,8 @@ Each match is assessed for **topological viability** based on rules from two stu
 | `unknown`    | Topology not covered by the rules                                       |
 | `not_viable` | Loop lengths incompatible with the template topology (geometric/rules)  |
 | `n/a`        | Not assessable (<2 tetrads, or loop gaps could not be determined)       |
+
+Selecting a result in the web app shows the same explanation. Every result also carries a `Viability explanation` column in CSV output, distinguishing an observed exact-template match from a heuristic rejection (for example a short diagonal loop or a marginal table entry).
 
 **Caveats**: the rules are derived from structural studies of DNA G4s, mostly with thymidine-only loops and no flanking residues. They are applied to query loop **lengths** regardless of composition — non-T loops and flanking sequences can shift conformational preferences (e.g. via base-pair or base-triple formation within loops). Parallel structures resolved in PEG/crowding conditions were excluded from Table 3, so parallel topologies may be underrepresented.
 

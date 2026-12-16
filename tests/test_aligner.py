@@ -67,6 +67,65 @@ def test_template_chi_sugar_copied_for_aligned_positions_only():
     assert sugar[11:] == "LMN"
 
 
+def test_exact_template_sequence_is_viable_despite_loop_heuristic():
+    obj = {
+        "qrs": [1, 2, 3] * 4,
+        "description": ["A", "", "", "TTA", "", "", "TTA", "", "", "TTA", "", "", ""],
+        "g4c": {
+            "path": "A1;B1;C1;A4;B4;C4;A3;B3;C3;A2;B2;C2",
+        },
+        "loops": {"topology": "-p-p-p", "gaps": [2, 5, 8]},
+    }
+    sequence = "AGGGTTAGGGTTAGGGTTAGGG"
+    combination = (1, 2, 3, 7, 8, 9, 13, 14, 15, 19, 20, 21)
+    assert find.viability(3, 3, 3, "-p-p-p", 3) == "not_viable"
+    label, lengths, topology, _ = find.assess_viability(obj, combination, 3, sequence)
+    assert (label, lengths, topology) == ("viable", "3-3-3", "-p-p-p")
+
+
+def test_non_exact_short_diagonal_loop_remains_not_viable():
+    obj = {
+        "qrs": [1, 2, 3] * 4,
+        "description": ["A", "", "", "TTA", "", "", "TTA", "", "", "TTA", "", "", ""],
+        "g4c": {
+            "path": "A1;B1;C1;A2;B2;C2;C3;B3;A3;A4;B4;C4",
+        },
+        "loops": {"topology": "-ld+l", "gaps": [2, 5, 8]},
+    }
+    sequence = "AGGGTTAGGGTTAGGGTTAGGA"
+    combination = (1, 2, 3, 7, 8, 9, 13, 14, 15, 19, 20, 21)
+    label, _lengths, _topology, _ = find.assess_viability(obj, combination, 3, sequence)
+    assert label == "not_viable"
+
+
+def test_viability_assessment_explains_kind_of_rejection():
+    assessment = find.viability_assessment(3, 3, 3, "-ld+l", 3)
+    assert assessment.label == "not_viable"
+    assert assessment.code == "hard_constraint"
+    assert "diagonal" in assessment.explanation
+    assert "at least 4 nt" in assessment.explanation
+
+
+def test_viability_assessment_explains_marginal_table_rule():
+    assessment = find.viability_assessment(3, 3, 3, "-l-l-p", 3)
+    assert assessment.label == "marginal"
+    assert "equilibrium/mix" in assessment.explanation
+    assert "3-3-3" in assessment.explanation
+
+
+def test_cli_explain_prints_assessment(capsys):
+    row = {
+        "Input sequence": "GGG",
+        "QRS": "abc",
+        "Viability": "not_viable",
+        "Viability explanation": "A concrete reason.",
+        "template": "example",
+    }
+    find.print_results([row], explain=True)
+    output = capsys.readouterr().out
+    assert "not_viable: A concrete reason. [example]" in output
+
+
 def test_missing_template_annotations_fall_back_to_dots():
     obj = {"qrs": [1, 1, 1, 1], "description": ["A", "", "", "", ""], "g4c": {}}
     assert find.template_annotations("AGGGA", (1, 2, 3, 4), obj) == (
