@@ -448,6 +448,29 @@ def gaps_from_path(obj):
     ]
 
 
+def path_orientation_rank(obj):
+    """Prefer the ascending-tract representation of an equivalent fold.
+
+    ElTetrado exports columns 2 and 4 swapped relative to its internal
+    anticlockwise numbering. Undo that swap and rank transitions so that the
+    variant visiting 1->2->3->4 comes first when two copies otherwise tie.
+    """
+    g4c = obj.get("g4c")
+    if not g4c:
+        return ()
+    internal_columns = []
+    for entry in g4c["path"].split(";"):
+        column = int("".join(ch for ch in entry if ch.isdigit()))
+        internal_columns.append({1: 1, 4: 2, 3: 3, 2: 4}[column])
+    ranks = []
+    for first, second in zip(internal_columns, internal_columns[1:]):
+        if first == second:
+            continue
+        delta = (second - first) % 4
+        ranks.append(0 if delta == 1 else 1 if delta == 3 else 2)
+    return tuple(ranks)
+
+
 def derive_topology(obj, gaps):
     """Derive the loop-type topology string (e.g. ``"+l-p-d"``) from the path.
 
@@ -1049,8 +1072,18 @@ def match_quadruplexes(
         for key, value in candidates:
             score_tract, linker_distance, obj, combination = value
             current = best.get(key, (math.inf, math.inf, obj, []))
+            candidate_rank = (
+                score_tract,
+                linker_distance,
+                path_orientation_rank(obj),
+            )
+            current_rank = (
+                current[0],
+                current[1],
+                path_orientation_rank(current[2]),
+            )
 
-            if (score_tract, linker_distance) < (current[0], current[1]):
+            if candidate_rank < current_rank:
                 best[key] = (score_tract, linker_distance, obj, combination)
 
     result = []
