@@ -16,6 +16,29 @@ def load_preprocess():
 preprocess = load_preprocess()
 
 
+def test_select_g4c_entry_matches_consistent_path_by_sequence():
+    entries = [
+        {
+            "sequence": "aaaa",
+            "path": "A1;B1;A2;B2",
+            "orient": "A+",
+            "rise": "3.4",
+            "twist": "20",
+        },
+        {
+            "sequence": "cccc",
+            "path": "A1;B1;A4;B4",
+            "orient": "A-",
+            "rise": "3.5",
+            "twist": "21",
+        },
+    ]
+    chosen = preprocess.select_g4c_entry(
+        entries, "A1;B1;B2;A2", sequence="CCCC", qrs_length=4
+    )
+    assert chosen is entries[1]
+
+
 def test_qrs_characters_are_normalised_by_first_appearance_preserving_case():
     qrs = (2, 1, 1, 2, 3)
     original = ("x", "Q", "r", "X", "s")

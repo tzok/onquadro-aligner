@@ -423,6 +423,12 @@ def path_is_consistent(letters, columns, qrs):
     return all(codes == set(range(1, n_tetrads + 1)) for codes in column_codes.values())
 
 
+def topology_path(obj):
+    """Classic tract-numbered path used for topology, if stored separately."""
+    g4c = obj.get("g4c") or {}
+    return g4c.get("classic_path") or g4c.get("path")
+
+
 def gaps_from_path(obj):
     """Chain-discontinuity positions (loop gaps) from the g4composer path.
 
@@ -437,7 +443,7 @@ def gaps_from_path(obj):
     g4c = obj.get("g4c")
     if not g4c:
         return None
-    letters, columns = parse_g4composer_path(g4c["path"])
+    letters, columns = parse_g4composer_path(topology_path(obj))
     qrs = obj["qrs"]
     if not path_is_consistent(letters, columns, qrs):
         return None
@@ -459,7 +465,7 @@ def path_orientation_rank(obj):
     if not g4c:
         return ()
     internal_columns = []
-    for entry in g4c["path"].split(";"):
+    for entry in topology_path(obj).split(";"):
         column = int("".join(ch for ch in entry if ch.isdigit()))
         internal_columns.append({1: 1, 4: 2, 3: 3, 2: 4}[column])
     ranks = []
@@ -500,7 +506,7 @@ def derive_topology(obj, gaps):
     required = [gap for gap in gaps if description[gap + 1] != ""]
     if len(required) != 3:
         return None
-    letters, columns = parse_g4composer_path(g4c["path"])
+    letters, columns = parse_g4composer_path(topology_path(obj))
     types = []
     for gap in required:
         if columns[gap] == columns[gap + 1]:
