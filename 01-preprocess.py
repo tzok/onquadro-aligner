@@ -9,8 +9,73 @@ import pandas as pd
 from tqdm import tqdm
 
 
+QRS_LETTERS = "QRSTUVWXYZABCDEFGHIJKLMNOP"
+
+
 def chain_id(full_name):
     return full_name.split(".")[0]
+
+
+def normalize_qrs_chars(qrs, qrs_chars):
+    """Use canonical tetrad letters, assigned in first-appearance order.
+
+    The original letters only label tetrads (already identified by ``qrs``),
+    while their case carries orientation information. Map every distinct
+    tetrad code to the next canonical letter and retain per-position case.
+    """
+    letters_by_code = {}
+    normalized = []
+    for code, char in zip(qrs, qrs_chars):
+        if code not in letters_by_code:
+            index = len(letters_by_code)
+            if index >= len(QRS_LETTERS):
+                raise ValueError(f"Too many tetrads for QRS notation: {index + 1}")
+            letters_by_code[code] = QRS_LETTERS[index]
+        letter = letters_by_code[code]
+        normalized.append(letter.lower() if char.islower() else letter)
+    return tuple(normalized)
+
+
+def map_qrs_characters(data):
+    """Map nucleotide fullNames to QRS display characters from dot-bracket.
+
+    Newer ElTetrado dot-brackets include '?' gap placeholders, so raw string
+    indices no longer correspond to data["nucleotides"]. When there is one
+    dot-bracket segment per chain, walk the modelled nucleotides of each chain
+    through its segment, skipping gaps. Older multi-copy dot-brackets have no
+    gaps; their '-' separators can simply be removed.
+    """
+    bracket = data["quadruplexDotBracket"]
+    sequences = bracket["sequence"].split("-")
+    structures = bracket["structure"].split("-")
+    chains = {}
+    for nt in data["nucleotides"]:
+        chains.setdefault(nt["chain"], []).append(nt)
+    if len(sequences) == len(chains):
+        mapping = {}
+        for chain, sequence, structure in zip(chains, sequences, structures):
+            nts = chains[chain]
+            index = 0
+            for position, residue in enumerate(sequence):
+                if residue == "?":
+                    continue
+                if index >= len(nts):
+                    raise ValueError(f"Too many sequence positions for chain {chain}")
+                mapping[nts[index]["fullName"]] = structure[position]
+                index += 1
+            if index != len(nts):
+                raise ValueError(
+                    f"Not enough sequence positions for chain {chain}: "
+                    f"{index} of {len(nts)}"
+                )
+        return mapping
+    structure = bracket["structure"].replace("-", "")
+    if "?" not in structure and len(structure) == len(data["nucleotides"]):
+        return {
+            nt["fullName"]: structure[index]
+            for index, nt in enumerate(data["nucleotides"])
+        }
+    raise ValueError("Cannot align quadruplex dot-bracket with nucleotides")
 
 
 def describe(sequence, qrs):
@@ -52,7 +117,7 @@ def parse_g4composer_inp(path):
                 if {"orient", "rise", "twist", "path"}.issubset(fields):
                     entries.append(fields)
                 fields = {}
-            if key in ("orient", "rise", "twist", "path"):
+            if key in ("orient", "rise", "twist", "path", "sequence", "chi", "sugar"):
                 fields[key] = value
     if {"orient", "rise", "twist", "path"}.issubset(fields):
         entries.append(fields)
@@ -231,7 +296,7 @@ def main():
             continue
 
         nts = {nt["fullName"]: i for i, nt in enumerate(data["nucleotides"])}
-        structure = data["quadruplexDotBracket"]["structure"].replace("-", "")
+        qrs_chars_by_name = map_qrs_characters(data)
 
         chains = defaultdict(list)
         for i, nucleotide in enumerate(data["nucleotides"]):
@@ -290,7 +355,7 @@ def main():
 
                         local_index = chain_positions[chain][nt]
                         qrs[local_index] = i
-                        qrs_chars[local_index] = structure[index]
+                        qrs_chars[local_index] = qrs_chars_by_name[nt]
                         assert qrs_chars[local_index].isalpha(), (
                             os.path.basename(json_path),
                             nt,
@@ -308,6 +373,7 @@ def main():
                 qrs_chars = tuple(char for char in qrs_chars if char != ".")
                 assert len(qrs) == len(tetrads) * 4
                 assert len(qrs_chars) == len(tetrads) * 4
+                qrs_chars = normalize_qrs_chars(qrs, qrs_chars)
 
                 key = (
                     chain_molecules[chain],

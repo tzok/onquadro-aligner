@@ -85,7 +85,7 @@ twist       19.2
 path        A1;B1;B2;A2;A3;B3;B4;A4
 ```
 
-The `# score` line prepends the aligner's tract distance, linker score, and **viability** assessment. `sequence` and `structure` describe the query (DNA lowercase, RNA uppercase; `^` marks the matched tetrad Gs). `orient`, `rise`, `twist`, and `path` come from the reference template and are reconstructed from the ElTetrado JSON during preprocessing — no 3D coordinates required.
+The `# score` line prepends the aligner's tract distance, linker score, and **viability** assessment. `sequence` and `structure` describe the query (DNA lowercase, RNA uppercase; `^` marks the matched tetrad Gs). `chi` and `sugar` copy template values onto residues aligned to the template (the same segment alignments used for scoring) and use `.` for query insertions, deletions, and flanks without a mapped residue. `orient`, `rise`, `twist`, and `path` come from the reference template and are reconstructed from the ElTetrado JSON during preprocessing — no 3D coordinates required.
 
 ### Viability scoring
 
@@ -121,9 +121,34 @@ uv run ./01-preprocess.py /path/to/eltetrado/json/ --output onquadro-aligner.jso
 
 The input directory should contain ElTetrado JSON output files (one per PDB assembly). The output is a JSON file where each row describes a unique single-chain G-only quadruplex pattern.
 
+### Incremental update from the server DSSR cache
+
+`03-update.py` reuses the expensive DSSR analyses stored on `onquadro.cs.put.poznan.pl`, runs a current ElTetrado on the structures that may contain a quadruplex, and builds a versioned database generation:
+
+```bash
+uv run ./03-update.py --host onquadro.cs.put.poznan.pl \
+    --data-dir /mnt/data-ssd/tzok/onquadro-update
+```
+
+The first run mirrors the DSSR JSON cache and classifies it locally. mmCIFs for structures classified as possible quadruplexes (or unrecognised DSSR variants, processed conservatively) are copied from the local divided assembly mirror at `/mnt/data-ssd/tzok/rsync-pdb-nucleic/data/assemblies/mmCIF/divided/` (override with `--pdb-mirror`), not downloaded from the onquadro host. ElTetrado is installed in an environment recorded by its source commit and dependency freeze. Successful per-structure analyses are cached by their input contents and engine identity.
+
+Later runs reuse every unchanged analysis. A changed DSSR/JSON or mmCIF invalidates only that structure; a different ElTetrado commit or environment invalidates all analyses, as different code may change every result. Changes to `01-preprocess.py` rebuild only the database from existing analyses. A failed structure leaves no new generation, and rerunning retries only work that did not succeed.
+
+Structures absent from the local PDB mirror are listed in the run report and excluded; `--strict-cifs` turns that into an error instead.
+
+Without `--apply` the new generation is left under `--data-dir/generations` for inspection. With `--apply`, the completed and validated database atomically replaces `--output` (by default `onquadro-aligner.json`). `--eltetrado-source pypi` selects the latest PyPI release instead of GitHub `master`; `--no-prefilter` processes every DSSR input for an audit run.
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+The default tests use synthetic DSSR inputs and a local fake transport/ElTetrado runner; they do not require network access or the server.
+
 ## How it works
 
-1. **Preprocessing** (`01-preprocess.py`) — Reads ElTetrado JSON files, extracts single-chain all-G quadruplexes, and deduplicates them into a compact pattern database. Each entry stores the QRS codes, QRS characters, linker descriptions (tract sequences between tetrads), source filenames, a `g4c` field with g4composer geometry (`orient`, `rise`, `twist`, `path`) read from the paired `.inp` file (attached only when the `.inp` path is consistent with the entry's own QRS — assemblies containing several single-chain quadruplexes share one `.inp`), and a `loops` field with the ElTetrado loop topology and gap indices (only for canonical 3-loop folds).
+1. **Preprocessing** (`01-preprocess.py`) — Reads ElTetrado JSON files, extracts single-chain all-G quadruplexes, and deduplicates them into a compact pattern database. Each entry stores the QRS codes, canonicalised QRS characters (tetrad letters assigned in chain order, preserving case), linker descriptions (tract sequences between tetrads), source filenames, a `g4c` field with g4composer geometry and annotations (`orient`, `rise`, `twist`, `path`, plus template `sequence`, `chi`, `sugar`) read from the paired `.inp` file (attached only when the `.inp` path is consistent with the entry's own QRS — assemblies containing several single-chain quadruplexes share one `.inp`), and a `loops` field with the ElTetrado loop topology and gap indices (only for canonical 3-loop folds).
 
 2. **Search** (`02-find.py`) — Takes a nucleotide sequence, identifies G positions, and searches for the best-scoring combination of Gs to match against each database pattern, trying every tetrad count the database supports by default (not just the maximum the query's G count could support) so that fewer-tetrad templates aren't missed. By default this uses a dynamic-programming search that is mathematically equivalent to trying every combination but runs in polynomial instead of combinatorial time (see [search-algorithm.md](search-algorithm.md) for a detailed explanation); the exhaustive combinatorial search is still available via `--brute-force` for verification. Each match is scored for topological viability from the query's loop lengths at every chain-discontinuity connector of the template, together with the template's loop topology (annotated by ElTetrado or derived from the path). Two distance metrics are used: **tract distance** (extra nucleotides in tracts) and **linker distance** (edit distance between linker sequences, penalizing mismatches, gaps, and missing/extra linkers), together with the matched template's **bulge sum** (total bulged nucleotides). Results are ordered as described above: perfect matches first, then viability category, tract distance, bulge sum, and linker distance. Searches in parallel across all CPU cores. When `--g4composer-output-dir` is set, writes one `.inp` file per matched template using the query sequence and the template's geometry.
 

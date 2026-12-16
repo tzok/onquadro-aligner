@@ -651,6 +651,88 @@ def qrs_line(sequence_length, combination, qrs_chars):
     return "".join(line)
 
 
+def _aligned_position_pairs(template, query):
+    """Position pairs (query_index, template_index) from the segment aligner."""
+    if not template or not query:
+        return []
+    alignment = align(template, query)[0]
+    pairs = []
+    for (t_start, t_end), (q_start, q_end) in zip(
+        alignment.aligned[0], alignment.aligned[1]
+    ):
+        length = t_end - t_start
+        assert length == q_end - q_start
+        for offset in range(length):
+            pairs.append((int(q_start + offset), int(t_start + offset)))
+    return pairs
+
+
+def template_annotations(sequence, combination, obj):
+    """Transfer template chi/sugar values onto query positions.
+
+    Tetrad Gs map in chain order. Each non-tetrad segment uses the same
+    pairwise alignment as match scoring. Query insertions and template
+    deletions stay unannotated ('.').
+    """
+    dots = "." * len(sequence)
+    g4c = obj.get("g4c") or {}
+    template_sequence = g4c.get("sequence")
+    template_chi = g4c.get("chi")
+    template_sugar = g4c.get("sugar")
+    if not (template_sequence and template_chi and template_sugar):
+        return dots, dots
+
+    description = obj["description"]
+    qrs = obj["qrs"]
+    parts = []
+    g_positions = []
+    position = 0
+    for i, segment in enumerate(description):
+        parts.append(segment)
+        position += len(segment)
+        if i < len(qrs):
+            g_positions.append(position)
+            parts.append("G")
+            position += 1
+    reconstructed = "".join(parts)
+    if len(g_positions) != len(combination):
+        return dots, dots
+
+    def canonical(text):
+        return text.upper().replace("U", "T")
+
+    if canonical(reconstructed) != canonical(template_sequence):
+        return dots, dots
+    if len(template_chi) != len(reconstructed) or len(template_sugar) != len(
+        reconstructed
+    ):
+        return dots, dots
+
+    mapping = {q: t for q, t in zip(combination, g_positions)}
+    previous_query = -1
+    previous_template = -1
+    for i, segment in enumerate(description):
+        next_template = g_positions[i] if i < len(g_positions) else len(reconstructed)
+        next_query = combination[i] if i < len(combination) else len(sequence)
+        template_segment = reconstructed[previous_template + 1 : next_template]
+        query_segment = sequence[previous_query + 1 : next_query]
+        for local_query, local_template in _aligned_position_pairs(
+            template_segment, query_segment
+        ):
+            mapping[previous_query + 1 + local_query] = (
+                previous_template + 1 + local_template
+            )
+        previous_query = next_query
+        previous_template = next_template
+
+    chi = ["."] * len(sequence)
+    sugar = ["."] * len(sequence)
+    for query_position, template_position in mapping.items():
+        chi[query_position] = template_chi[template_position]
+        sugar[query_position] = template_sugar[template_position]
+    return "".join(chi), "".join(sugar)
+
+
 def serialize_g4composer_entry(
     name, sequence, structure, chi, sugar, orient, rise, twist, path, score_line=None
 ):
@@ -722,8 +804,8 @@ def write_g4composer_outputs(result, output_dir):
             base,
             seq,
             structure,
-            "." * len(sequence),
-            "." * len(sequence),
+            row.get("_chi") or "." * len(sequence),
+            row.get("_sugar") or "." * len(sequence),
             g4c["orient"],
             g4c["rise"],
             g4c["twist"],
@@ -834,6 +916,7 @@ def match_quadruplexes(
             obj, combination, n
         )
         bulges = obj.get("bulges") or [0, 0, 0, 0]
+        query_chi, query_sugar = template_annotations(sequence, combination, obj)
 
         result.append(
             {
@@ -853,6 +936,8 @@ def match_quadruplexes(
                 "g4c": obj.get("g4c"),
                 "template": os.path.splitext(obj["filenames"][0])[0],
                 "_combination": combination,
+                "_chi": query_chi,
+                "_sugar": query_sugar,
             }
         )
 
