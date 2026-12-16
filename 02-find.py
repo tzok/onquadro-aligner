@@ -413,7 +413,24 @@ def derive_topology(obj, gaps):
     return "".join(types)
 
 
-def assess_viability(obj, combination, n_tetrads):
+def template_sequence(obj):
+    """Reconstruct the full template sequence from description and QRS."""
+    parts = []
+    for i, segment in enumerate(obj["description"]):
+        parts.append(segment)
+        if i < len(obj["qrs"]):
+            parts.append("G")
+    return "".join(parts)
+
+
+def is_template_sequence(obj, sequence):
+    def canonical(text):
+        return text.upper().replace("U", "T")
+
+    return canonical(sequence) == canonical(template_sequence(obj))
+
+
+def assess_viability(obj, combination, n_tetrads, sequence=None):
     """Return (viability_label, loop_lengths_str, topology_str, zero_count)."""
     loops = obj.get("loops")
     topology = loops["topology"] if loops else ""
@@ -443,6 +460,14 @@ def assess_viability(obj, combination, n_tetrads):
     )
     if zero_count:
         return "not_viable", lengths_str, topology, zero_count
+
+    # An observed template reproduced with its exact sequence is viable by
+    # construction; heuristic loop-length preferences do not override a fold
+    # that exists experimentally (e.g. a 3-nt diagonal loop or 3x3x3 parallel).
+    if sequence is not None and is_template_sequence(obj, sequence):
+        if not topology:
+            topology = derive_topology(obj, gaps) or ""
+        return "viable", lengths_str, topology, zero_count
 
     # The 3-loop viability rules need a canonical fold: exactly three
     # required (non-empty template) loops, and every native 0-nt template
@@ -913,7 +938,7 @@ def match_quadruplexes(
     for (files, n), (score_tract, linker_distance, obj, combination) in best.items():
         rendered_qrs = qrs_line(len(sequence), combination, tuple(obj["qrs_chars"]))
         v_label, v_lengths, v_topology, zero_count = assess_viability(
-            obj, combination, n
+            obj, combination, n, sequence
         )
         bulges = obj.get("bulges") or [0, 0, 0, 0]
         query_chi, query_sugar = template_annotations(sequence, combination, obj)

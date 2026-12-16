@@ -89,7 +89,7 @@ The `# score` line prepends the aligner's tract distance, linker score, and **vi
 
 ### Viability scoring
 
-Each match is assessed for **topological viability** based on rules from two studies of intramolecular G-quadruplex folding:
+Each match is assessed for **topological viability** based on rules from two studies of intramolecular G-quadruplex folding. A query whose full sequence is identical to the matched template's sequence is always `viable`—an experimentally observed fold is not rejected by the heuristic loop-length preferences below. The rules apply to non-identical queries:
 
 1. **Hard geometric constraints** (gkag435): 0–1 nt loops must be propeller; diagonal loops require ≥4 nts; 4-tetrad stems need ≥2-nt propeller loops.
 2. **Two-1-nt-loops rule** (gkag435): when two loops are 1-nt long, the topology must be parallel (all propeller).
