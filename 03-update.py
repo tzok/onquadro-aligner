@@ -85,10 +85,33 @@ def main(argv=None):
         action="store_true",
         help="Fail instead of excluding structures missing from the local mmCIF mirror",
     )
+    parser.add_argument(
+        "--known-only",
+        action="store_true",
+        help="Fast track: analyse only structures referenced by the known database",
+    )
+    parser.add_argument(
+        "--known-database",
+        default=None,
+        help="Database whose source filenames define --known-only (default: --output)",
+    )
     args = parser.parse_args(argv)
 
     transport = RsyncTransport(args.host, args.remote_root, args.dssr_dir)
     cif_source = LocalPdbMirror(args.pdb_mirror)
+    known_stems = None
+    if args.known_only:
+        known_database = args.known_database or args.output
+        try:
+            with open(known_database) as handle:
+                entries = json.load(handle)
+        except OSError as error:
+            parser.error(f"cannot read --known-database {known_database}: {error}")
+        known_stems = {
+            os.path.splitext(os.path.basename(filename))[0]
+            for entry in entries
+            for filename in entry.get("filenames", [])
+        }
     engine = ensure_engine(
         os.path.join(args.data_dir, "cache"), args.eltetrado_source, args.eltetrado_ref
     )
@@ -112,6 +135,7 @@ def main(argv=None):
             classifier_id="no-prefilter" if args.no_prefilter else "dssr-filter",
             cif_source=cif_source,
             strict_cifs=args.strict_cifs,
+            known_stems=known_stems,
         )
     except UpdateIncomplete as error:
         print(error, file=sys.stderr)

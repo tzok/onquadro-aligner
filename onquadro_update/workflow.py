@@ -103,7 +103,16 @@ def _database_summary(database):
     return {"entries": len(entries), "source_files": sources}
 
 
-def _make_report(old_database, new_database, computed, reused, skipped, missing_cifs):
+def _make_report(
+    old_database,
+    new_database,
+    computed,
+    reused,
+    skipped,
+    missing_cifs,
+    known_only=False,
+    known_not_on_server=None,
+):
     old = (
         _database_summary(old_database)
         if old_database and os.path.exists(old_database)
@@ -115,10 +124,13 @@ def _make_report(old_database, new_database, computed, reused, skipped, missing_
             "candidates": computed + reused,
             "skipped_by_prefilter": skipped,
             "missing_from_cif_source": missing_cifs,
+            "known_only": known_only,
         },
         "analyses": {"computed": computed, "reused": reused},
         "database": {"entries": new["entries"]},
     }
+    if known_only:
+        report["structures"]["known_not_on_server"] = known_not_on_server or []
     if old is not None:
         report["database"]["previous_entries"] = old["entries"]
         report["database"]["new_source_files"] = sorted(
@@ -143,6 +155,7 @@ def run_update(
     cif_source=None,
     show_progress=True,
     strict_cifs=False,
+    known_stems=None,
 ):
     def status(message):
         if show_progress:
@@ -164,16 +177,33 @@ def run_update(
     candidates = []
     skipped = 0
     classification_errors = []
-    status(f"Classifying {len(dssr_files)} DSSR files...")
+    known_only = known_stems is not None
+    known_not_on_server = []
+    if known_only:
+        known = set(known_stems)
+        available = {name[:-5] for name in dssr_files}
+        known_not_on_server = sorted(known - available)
+        dssr_files = [name for name in dssr_files if name[:-5] in known]
+        status(
+            f"Fast track: processing {len(dssr_files)} structures referenced by "
+            "the known database."
+        )
+    else:
+        status(f"Classifying {len(dssr_files)} DSSR files...")
     for name in tqdm(
         dssr_files,
-        desc="Filtering DSSR",
+        desc="Selecting known structures" if known_only else "Filtering DSSR",
         unit="file",
         disable=not show_progress,
     ):
         stem = name[:-5]
         path = os.path.join(dssr_dir, name)
         digest = sha256_file(path)
+        if known_only:
+            # A structure already represented in the database is known to
+            # contain a quadruplex; do not let a classifier change drop it.
+            candidates.append((stem, path, digest, "candidate", "known structure"))
+            continue
         try:
             decision, reason = _decide(
                 data_dir, path, digest, classifier, classifier_id
@@ -187,6 +217,8 @@ def run_update(
             candidates.append((stem, path, digest, decision, reason))
     if classification_errors:
         raise UpdateIncomplete(classification_errors)
+    if known_only and not candidates:
+        raise UpdateIncomplete(["no known structures found on the server"])
 
     stems = [item[0] for item in candidates]
     cif_source = cif_source or transport
@@ -344,7 +376,16 @@ def run_update(
             else None
         )
     )
-    report = _make_report(previous, database_path, computed, reused, skipped, missing)
+    report = _make_report(
+        previous,
+        database_path,
+        computed,
+        reused,
+        skipped,
+        missing,
+        known_only=known_only,
+        known_not_on_server=known_not_on_server,
+    )
     report["generation"] = generation_key
     report["applied"] = bool(output_path)
     report_path = os.path.join(generation_dir, "report.json")

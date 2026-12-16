@@ -423,6 +423,12 @@ def path_is_consistent(letters, columns, qrs):
     return all(codes == set(range(1, n_tetrads + 1)) for codes in column_codes.values())
 
 
+def topology_path(obj):
+    """Classic tract-numbered path used for topology, if stored separately."""
+    g4c = obj.get("g4c") or {}
+    return g4c.get("classic_path") or g4c.get("path")
+
+
 def gaps_from_path(obj):
     """Chain-discontinuity positions (loop gaps) from the g4composer path.
 
@@ -437,7 +443,7 @@ def gaps_from_path(obj):
     g4c = obj.get("g4c")
     if not g4c:
         return None
-    letters, columns = parse_g4composer_path(g4c["path"])
+    letters, columns = parse_g4composer_path(topology_path(obj))
     qrs = obj["qrs"]
     if not path_is_consistent(letters, columns, qrs):
         return None
@@ -446,6 +452,29 @@ def gaps_from_path(obj):
         for i in range(len(columns) - 1)
         if columns[i] != columns[i + 1] or abs(qrs[i + 1] - qrs[i]) != 1
     ]
+
+
+def path_orientation_rank(obj):
+    """Prefer the ascending-tract representation of an equivalent fold.
+
+    ElTetrado exports columns 2 and 4 swapped relative to its internal
+    anticlockwise numbering. Undo that swap and rank transitions so that the
+    variant visiting 1->2->3->4 comes first when two copies otherwise tie.
+    """
+    g4c = obj.get("g4c")
+    if not g4c:
+        return ()
+    internal_columns = []
+    for entry in topology_path(obj).split(";"):
+        column = int("".join(ch for ch in entry if ch.isdigit()))
+        internal_columns.append({1: 1, 4: 2, 3: 3, 2: 4}[column])
+    ranks = []
+    for first, second in zip(internal_columns, internal_columns[1:]):
+        if first == second:
+            continue
+        delta = (second - first) % 4
+        ranks.append(0 if delta == 1 else 1 if delta == 3 else 2)
+    return tuple(ranks)
 
 
 def derive_topology(obj, gaps):
@@ -477,7 +506,7 @@ def derive_topology(obj, gaps):
     required = [gap for gap in gaps if description[gap + 1] != ""]
     if len(required) != 3:
         return None
-    letters, columns = parse_g4composer_path(g4c["path"])
+    letters, columns = parse_g4composer_path(topology_path(obj))
     types = []
     for gap in required:
         if columns[gap] == columns[gap + 1]:
@@ -1049,8 +1078,18 @@ def match_quadruplexes(
         for key, value in candidates:
             score_tract, linker_distance, obj, combination = value
             current = best.get(key, (math.inf, math.inf, obj, []))
+            candidate_rank = (
+                score_tract,
+                linker_distance,
+                path_orientation_rank(obj),
+            )
+            current_rank = (
+                current[0],
+                current[1],
+                path_orientation_rank(current[2]),
+            )
 
-            if (score_tract, linker_distance) < (current[0], current[1]):
+            if candidate_rank < current_rank:
                 best[key] = (score_tract, linker_distance, obj, combination)
 
     result = []

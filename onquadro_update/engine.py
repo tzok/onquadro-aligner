@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from .cache import atomic_write_json, sha256_value
 
 GIT_URL = "https://github.com/tzok/eltetrado.git"
-ADAPTER_VERSION = 1
+ADAPTER_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -100,7 +100,12 @@ def ensure_engine(cache_root, source="git", ref="master"):
     if os.path.isfile(marker) and os.path.isfile(executable):
         with open(marker) as handle:
             stored = json.load(handle)
-        identity = EngineIdentity(**stored["identity"])
+        stored_identity = dict(stored["identity"])
+        # The adapter belongs to this checkout, not to the installed engine
+        # environment; an adapter upgrade must invalidate cached analyses even
+        # when the environment marker predates it.
+        stored_identity["adapter"] = ADAPTER_VERSION
+        identity = EngineIdentity(**stored_identity)
         return Engine(identity, executable, python, environment)
 
     if os.path.exists(environment):
@@ -151,6 +156,7 @@ def run_analysis(engine, cif_path, dssr_path, json_output, inp_output):
             json_output,
             "--g4composer-output",
             prefix,
+            "--g4composer-consistent",
             "--g4composer-max-sequence-length",
             "0",
         ]

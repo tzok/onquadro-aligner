@@ -126,6 +126,14 @@ def test_cli_explain_prints_assessment(capsys):
     assert "not_viable: A concrete reason. [example]" in output
 
 
+def test_path_orientation_rank_prefers_internal_ascending_representation():
+    ascending = {"g4c": {"path": "A1;B1;C1;A4;B4;C4;A3;B3;C3;A2;B2;C2"}}
+    descending = {"g4c": {"path": "A1;B1;C1;A2;B2;C2;A3;B3;C3;A4;B4;C4"}}
+    assert find.path_orientation_rank(ascending) < find.path_orientation_rank(
+        descending
+    )
+
+
 def test_missing_template_annotations_fall_back_to_dots():
     obj = {"qrs": [1, 1, 1, 1], "description": ["A", "", "", "", ""], "g4c": {}}
     assert find.template_annotations("AGGGA", (1, 2, 3, 4), obj) == (

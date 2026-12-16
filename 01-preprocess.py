@@ -127,6 +127,8 @@ def parse_g4composer_inp(path):
 def exported_g4composer_path(internal_path):
     """Remap ElTetrado's internal (anticlockwise) path columns to the
     g4composer clockwise numbering (columns 2 and 4 swapped, 1 and 3 kept)."""
+    if not isinstance(internal_path, str):
+        internal_path = ";".join(internal_path)
     swapped = {"1": "1", "2": "4", "3": "3", "4": "2"}
     out = []
     for entry in internal_path.split(";"):
@@ -138,15 +140,29 @@ def exported_g4composer_path(internal_path):
     return ";".join(out)
 
 
-def select_g4c_entry(entries, quadruplex_path):
+def select_g4c_entry(entries, quadruplex_path, sequence=None, qrs_length=None):
     """Pick the .inp entry describing this quadruplex.
 
-    The quadruplex's own path (stored in the ElTetrado JSON, internal
-    numbering) is remapped to the exported numbering and matched against the
-    entries' paths. Assemblies with several quadruplexes produce several
-    entries with mirrored paths, so a wrong entry would silently attach
-    another quadruplex's geometry.
+    Consistent-mode g4composer paths depend on 3D geometry and cannot be
+    derived from ElTetrado's internal path, so match the full chain sequence
+    (and entry length when a chain contains multiple quadruplexes) first.
+    The internal-path remap remains as a fallback for classic-format entries.
     """
+    if sequence is not None:
+        wanted = sequence.upper().replace("U", "T")
+        matches = []
+        for entry in entries:
+            entry_sequence = entry.get("sequence")
+            if not entry_sequence:
+                continue
+            if entry_sequence.upper().replace("U", "T") != wanted:
+                continue
+            if qrs_length is not None and len(entry["path"].split(";")) != qrs_length:
+                continue
+            matches.append(entry)
+        if len(matches) == 1:
+            return matches[0]
+
     try:
         if not isinstance(quadruplex_path, str):
             quadruplex_path = ";".join(quadruplex_path)
@@ -386,17 +402,34 @@ def main():
                     entry = None
                     quadruplex_path = quadruplex.get("path")
                     if quadruplex_path:
-                        entry = select_g4c_entry(g4c_entries, quadruplex_path)
+                        entry = select_g4c_entry(
+                            g4c_entries,
+                            quadruplex_path,
+                            "".join(chain_sequences[chain]),
+                            len(qrs),
+                        )
                     elif len(g4c_entries) == 1:
                         # ElTetrado JSON without a per-quadruplex path: fall
                         # back to the only exported entry available.
                         entry = g4c_entries[0]
-                    if entry is not None and not path_matches_qrs(entry["path"], qrs):
+                    if entry is not None:
+                        entry = dict(entry)
+                        if quadruplex_path:
+                            entry["classic_path"] = exported_g4composer_path(
+                                quadruplex_path
+                            )
+                        elif path_matches_qrs(entry["path"], qrs):
+                            entry["classic_path"] = entry["path"]
+                        else:
+                            entry = None
+                    if entry is not None and not path_matches_qrs(
+                        entry["classic_path"], qrs
+                    ):
                         entry = None
                     g4c_by_key[key] = entry
                     if entry is not None:
                         bulges_by_key[key] = bulges_per_column(
-                            entry["path"], qrs, description
+                            entry["classic_path"], qrs, description
                         )
                     else:
                         bulges_by_key[key] = [0, 0, 0, 0]

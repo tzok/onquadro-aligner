@@ -191,6 +191,29 @@ def test_relative_data_dir_does_not_break_generation_symlinks(
     assert result.report["database"]["entries"] == 1
 
 
+def test_known_only_processes_only_database_referenced_structures(setup):
+    data, preprocess, engine, _output = setup
+    transport = FakeTransport(
+        {"a": dssr_candidate(), "b": dssr_candidate()},
+        {"a": "A", "b": "B"},
+    )
+    calls = []
+    result = run_update(
+        str(data),
+        transport,
+        engine,
+        str(preprocess),
+        jobs=1,
+        analyzer=make_analyzer(calls),
+        show_progress=False,
+        known_stems={"a"},
+    )
+    assert calls == ["a"]
+    assert transport.requested_cifs == ["a"]
+    assert result.report["database"]["entries"] == 1
+    assert result.report["structures"]["known_only"] is True
+
+
 def test_second_unchanged_run_does_no_analysis_or_preprocessing(setup):
     transport = FakeTransport({"yes": dssr_candidate()}, {"yes": "CIF"})
     calls = []
