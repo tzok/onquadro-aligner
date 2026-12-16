@@ -9,6 +9,22 @@ from onquadro_update.engine import EngineIdentity
 from onquadro_update.workflow import UpdateIncomplete, run_update
 
 
+def test_local_pdb_mirror_resolves_divided_gzip_assemblies(tmp_path):
+    from onquadro_update.transport import LocalPdbMirror
+
+    mirror = tmp_path / "mirror"
+    (mirror / "ps").mkdir(parents=True)
+    (mirror / "ps" / "8psi-assembly1.cif.gz").write_bytes(b"compressed cif")
+    destination = tmp_path / "inputs"
+    source = LocalPdbMirror(str(mirror))
+
+    paths, missing = source.sync_cifs(["8psi-assembly1", "9zzz-assembly1"], destination)
+
+    assert missing == ["9zzz-assembly1"]
+    assert paths["8psi-assembly1"] == str(destination / "8psi-assembly1.cif.gz")
+    assert (destination / "8psi-assembly1.cif.gz").read_bytes() == b"compressed cif"
+
+
 def dssr_candidate(marker="v1"):
     return {
         "models": [
@@ -44,7 +60,7 @@ class FakeTransport:
         self.cifs = cifs
         self.requested_cifs = []
 
-    def sync_dssr(self, directory):
+    def sync_dssr(self, directory, show_progress=True):
         os.makedirs(directory, exist_ok=True)
         wanted = {name + ".json" for name in self.dssr}
         for name in os.listdir(directory):
@@ -54,17 +70,20 @@ class FakeTransport:
             with open(os.path.join(directory, name + ".json"), "w") as handle:
                 json.dump(data, handle)
 
-    def sync_cifs(self, stems, directory):
+    def sync_cifs(self, stems, directory, show_progress=True):
         self.requested_cifs.extend(stems)
         os.makedirs(directory, exist_ok=True)
         missing = []
+        paths = {}
         for stem in stems:
             if stem not in self.cifs:
                 missing.append(stem)
                 continue
-            with open(os.path.join(directory, stem + ".cif"), "w") as handle:
+            path = os.path.join(directory, stem + ".cif")
+            with open(path, "w") as handle:
                 handle.write(self.cifs[stem])
-        return missing
+            paths[stem] = path
+        return paths, missing
 
 
 def make_preprocessor(path, marker="v1"):
@@ -135,6 +154,7 @@ def run(setup, transport, engine, analyzer, output=None):
         output_path=str(output or default_output) if output else None,
         jobs=1,
         analyzer=analyzer,
+        show_progress=False,
     )
 
 
@@ -150,6 +170,25 @@ def test_first_run_skips_non_candidates_before_requesting_cifs(setup):
     assert result.report["structures"]["skipped_by_prefilter"] == 1
     assert result.report["analyses"] == {"computed": 1, "reused": 0}
     assert not setup[3].exists()  # not applied merely by running
+
+
+def test_relative_data_dir_does_not_break_generation_symlinks(
+    setup, tmp_path, monkeypatch
+):
+    data, preprocess, engine, _output = setup
+    monkeypatch.chdir(tmp_path)
+    transport = FakeTransport({"yes": dssr_candidate()}, {"yes": "CIF"})
+    calls = []
+    result = run_update(
+        data.name,
+        transport,
+        engine,
+        str(preprocess),
+        jobs=1,
+        analyzer=make_analyzer(calls),
+        show_progress=False,
+    )
+    assert result.report["database"]["entries"] == 1
 
 
 def test_second_unchanged_run_does_no_analysis_or_preprocessing(setup):
@@ -255,6 +294,7 @@ def test_audit_prefilter_decision_does_not_poison_normal_cache(setup):
         classifier=lambda data: FilterResult("candidate", "audit"),
         analyzer=make_analyzer(calls),
         classifier_id="no-prefilter",
+        show_progress=False,
     )
     assert sorted(calls) == ["no", "yes"]
     transport.requested_cifs.clear()
@@ -266,9 +306,21 @@ def test_audit_prefilter_decision_does_not_poison_normal_cache(setup):
         jobs=1,
         analyzer=make_analyzer(calls),
         classifier_id="dssr-filter",
+        show_progress=False,
     )
     assert transport.requested_cifs == ["yes"]
     assert sorted(calls) == ["no", "yes"]
+
+
+def test_structure_missing_from_mirror_is_reported_and_excluded(setup):
+    transport = FakeTransport(
+        {"a": dssr_candidate(), "b": dssr_candidate()}, {"a": "A"}
+    )
+    calls = []
+    result = run(setup, transport, setup[2], make_analyzer(calls))
+    assert calls == ["a"]
+    assert result.report["structures"]["missing_from_cif_source"] == ["b"]
+    assert result.report["database"]["entries"] == 1
 
 
 def test_removing_input_reuses_survivors_and_rebuilds_database(setup):

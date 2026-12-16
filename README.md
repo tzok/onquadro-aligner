@@ -130,11 +130,13 @@ uv run ./03-update.py --host onquadro.cs.put.poznan.pl \
     --data-dir /mnt/data-ssd/tzok/onquadro-update
 ```
 
-The first run mirrors the DSSR JSON cache and classifies it locally. mmCIF files are fetched only for structures classified as possible quadruplexes (or for unrecognised DSSR variants, which are processed conservatively). ElTetrado is installed in an environment recorded by its source commit and dependency freeze. Successful per-structure analyses are cached by their input contents and engine identity.
+The first run mirrors the DSSR JSON cache and classifies it locally. mmCIFs for structures classified as possible quadruplexes (or unrecognised DSSR variants, processed conservatively) are copied from the local divided assembly mirror at `/mnt/data-ssd/tzok/rsync-pdb-nucleic/data/assemblies/mmCIF/divided/` (override with `--pdb-mirror`), not downloaded from the onquadro host. ElTetrado is installed in an environment recorded by its source commit and dependency freeze. Successful per-structure analyses are cached by their input contents and engine identity.
 
 Later runs reuse every unchanged analysis. A changed DSSR/JSON or mmCIF invalidates only that structure; a different ElTetrado commit or environment invalidates all analyses, as different code may change every result. Changes to `01-preprocess.py` rebuild only the database from existing analyses. A failed structure leaves no new generation, and rerunning retries only work that did not succeed.
 
-Without `--apply` the new generation is left under `--data-dir/generations` for inspection. With `--apply`, the completed and validated database atomically replaces `--output` (by default `onquadro-aligner.json`). `--eltetrado-source pypi` selects the latest PyPI release instead of GitHub `main`; `--no-prefilter` processes every DSSR input for an audit run.
+Structures absent from the local PDB mirror are listed in the run report and excluded; `--strict-cifs` turns that into an error instead.
+
+Without `--apply` the new generation is left under `--data-dir/generations` for inspection. With `--apply`, the completed and validated database atomically replaces `--output` (by default `onquadro-aligner.json`). `--eltetrado-source pypi` selects the latest PyPI release instead of GitHub `master`; `--no-prefilter` processes every DSSR input for an audit run.
 
 ## Tests
 

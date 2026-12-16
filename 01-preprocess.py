@@ -13,6 +13,48 @@ def chain_id(full_name):
     return full_name.split(".")[0]
 
 
+def map_qrs_characters(data):
+    """Map nucleotide fullNames to QRS display characters from dot-bracket.
+
+    Newer ElTetrado dot-brackets include '?' gap placeholders, so raw string
+    indices no longer correspond to data["nucleotides"]. When there is one
+    dot-bracket segment per chain, walk the modelled nucleotides of each chain
+    through its segment, skipping gaps. Older multi-copy dot-brackets have no
+    gaps; their '-' separators can simply be removed.
+    """
+    bracket = data["quadruplexDotBracket"]
+    sequences = bracket["sequence"].split("-")
+    structures = bracket["structure"].split("-")
+    chains = {}
+    for nt in data["nucleotides"]:
+        chains.setdefault(nt["chain"], []).append(nt)
+    if len(sequences) == len(chains):
+        mapping = {}
+        for chain, sequence, structure in zip(chains, sequences, structures):
+            nts = chains[chain]
+            index = 0
+            for position, residue in enumerate(sequence):
+                if residue == "?":
+                    continue
+                if index >= len(nts):
+                    raise ValueError(f"Too many sequence positions for chain {chain}")
+                mapping[nts[index]["fullName"]] = structure[position]
+                index += 1
+            if index != len(nts):
+                raise ValueError(
+                    f"Not enough sequence positions for chain {chain}: "
+                    f"{index} of {len(nts)}"
+                )
+        return mapping
+    structure = bracket["structure"].replace("-", "")
+    if "?" not in structure and len(structure) == len(data["nucleotides"]):
+        return {
+            nt["fullName"]: structure[index]
+            for index, nt in enumerate(data["nucleotides"])
+        }
+    raise ValueError("Cannot align quadruplex dot-bracket with nucleotides")
+
+
 def describe(sequence, qrs):
     current = []
     description = []
@@ -231,7 +273,7 @@ def main():
             continue
 
         nts = {nt["fullName"]: i for i, nt in enumerate(data["nucleotides"])}
-        structure = data["quadruplexDotBracket"]["structure"].replace("-", "")
+        qrs_chars_by_name = map_qrs_characters(data)
 
         chains = defaultdict(list)
         for i, nucleotide in enumerate(data["nucleotides"]):
@@ -290,7 +332,7 @@ def main():
 
                         local_index = chain_positions[chain][nt]
                         qrs[local_index] = i
-                        qrs_chars[local_index] = structure[index]
+                        qrs_chars[local_index] = qrs_chars_by_name[nt]
                         assert qrs_chars[local_index].isalpha(), (
                             os.path.basename(json_path),
                             nt,

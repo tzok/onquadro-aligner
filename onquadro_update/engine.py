@@ -51,7 +51,7 @@ def _run(command, cwd=None):
     return process.stdout.strip()
 
 
-def resolve_git_commit(ref="main", url=GIT_URL):
+def resolve_git_commit(ref="master", url=GIT_URL):
     output = _run(["git", "ls-remote", url, ref])
     for line in output.splitlines():
         commit, name = line.split()
@@ -74,7 +74,7 @@ def _environment_identity(environment, source, version):
     return EngineIdentity(source, version, lock_digest), lock
 
 
-def ensure_engine(cache_root, source="git", ref="main"):
+def ensure_engine(cache_root, source="git", ref="master"):
     """Return a reusable environment for this exact source version.
 
     The dependency freeze is part of the identity recorded by the caller.  The

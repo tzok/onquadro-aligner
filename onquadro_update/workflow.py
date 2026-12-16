@@ -9,6 +9,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
+from tqdm import tqdm
+
 from . import FILTER_VERSION
 from .cache import (
     AnalysisCache,
@@ -101,7 +103,7 @@ def _database_summary(database):
     return {"entries": len(entries), "source_files": sources}
 
 
-def _make_report(old_database, new_database, computed, reused, skipped):
+def _make_report(old_database, new_database, computed, reused, skipped, missing_cifs):
     old = (
         _database_summary(old_database)
         if old_database and os.path.exists(old_database)
@@ -112,6 +114,7 @@ def _make_report(old_database, new_database, computed, reused, skipped):
         "structures": {
             "candidates": computed + reused,
             "skipped_by_prefilter": skipped,
+            "missing_from_cif_source": missing_cifs,
         },
         "analyses": {"computed": computed, "reused": reused},
         "database": {"entries": new["entries"]},
@@ -137,10 +140,22 @@ def run_update(
     classifier=classify_dssr,
     analyzer=run_analysis,
     classifier_id="dssr-filter",
+    cif_source=None,
+    show_progress=True,
+    strict_cifs=False,
 ):
+    def status(message):
+        if show_progress:
+            print(message, file=sys.stderr, flush=True)
+
+    # Symlinks in generation staging directories must not depend on the
+    # caller's working directory (a relative --data-dir would become dangling).
+    data_dir = os.path.abspath(data_dir)
     dssr_dir = os.path.join(data_dir, "inputs", "dssr")
     cif_dir = os.path.join(data_dir, "inputs", "cif")
-    transport.sync_dssr(dssr_dir)
+    status("Mirroring DSSR JSON files from the server...")
+    transport.sync_dssr(dssr_dir, show_progress=show_progress)
+    status("DSSR files up to date.")
 
     dssr_files = sorted(name for name in os.listdir(dssr_dir) if name.endswith(".json"))
     if not dssr_files:
@@ -149,7 +164,13 @@ def run_update(
     candidates = []
     skipped = 0
     classification_errors = []
-    for name in dssr_files:
+    status(f"Classifying {len(dssr_files)} DSSR files...")
+    for name in tqdm(
+        dssr_files,
+        desc="Filtering DSSR",
+        unit="file",
+        disable=not show_progress,
+    ):
         stem = name[:-5]
         path = os.path.join(dssr_dir, name)
         digest = sha256_file(path)
@@ -168,16 +189,35 @@ def run_update(
         raise UpdateIncomplete(classification_errors)
 
     stems = [item[0] for item in candidates]
-    missing = transport.sync_cifs(stems, cif_dir)
-    if missing:
+    cif_source = cif_source or transport
+    status(
+        f"Keeping {len(candidates)} candidate structures; "
+        f"skipped {skipped} without G-quadruplex evidence."
+    )
+    status(f"Preparing mmCIF inputs for {len(candidates)} candidate structures...")
+    cif_paths, missing = cif_source.sync_cifs(
+        stems, cif_dir, show_progress=show_progress
+    )
+    if missing and strict_cifs:
         raise UpdateIncomplete([f"{stem}: no matching mmCIF" for stem in missing])
+    if missing:
+        status(
+            f"Warning: {len(missing)} structures are not in the local mmCIF mirror "
+            "and will be excluded from this generation:"
+        )
+        for stem in missing:
+            status(f"  {stem}")
+    candidates = [item for item in candidates if item[0] in cif_paths]
+    if not candidates:
+        raise UpdateIncomplete(["no candidate structure has an mmCIF input"])
+    status("mmCIF inputs ready.")
 
     cache = AnalysisCache(os.path.join(data_dir, "cache"))
     pending = {}
     reused = 0
     selected = {}
     for stem, dssr_path, dssr_digest, _decision, _reason in candidates:
-        cif_path = os.path.join(cif_dir, stem + ".cif")
+        cif_path = cif_paths[stem]
         cif_digest = sha256_file(cif_path)
         key = analysis_key(engine.identity, stem, dssr_digest, cif_digest)
         selected[stem] = key
@@ -187,6 +227,9 @@ def run_update(
             pending[stem] = (key, cif_path, dssr_path, dssr_digest, cif_digest)
 
     errors = []
+    status(
+        f"ElTetrado analyses: {len(pending)} to compute, {reused} reused from cache."
+    )
 
     def analyse(item):
         stem, (key, cif_path, dssr_path, dssr_digest, cif_digest) = item
@@ -209,7 +252,13 @@ def run_update(
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         futures = {pool.submit(analyse, item): item[0] for item in pending.items()}
-        for future in as_completed(futures):
+        for future in tqdm(
+            as_completed(futures),
+            total=len(pending),
+            desc="Running ElTetrado",
+            unit="structure",
+            disable=not show_progress or not pending,
+        ):
             stem = futures[future]
             try:
                 future.result()
@@ -240,6 +289,7 @@ def run_update(
             inputs = os.path.join(staging, "inputs")
             _write_analysis_inputs(inputs, selected, cache)
             candidate_db = os.path.join(staging, "database.json")
+            status(f"Building database from {len(selected)} analyses...")
             process = subprocess.run(
                 [
                     sys.executable,
@@ -270,6 +320,7 @@ def run_update(
                     "engine": engine.identity.as_dict(),
                     "analyses": selected,
                     "skipped_by_prefilter": skipped,
+                    "missing_from_cif_source": missing,
                 },
             )
             shutil.rmtree(inputs)
@@ -293,13 +344,14 @@ def run_update(
             else None
         )
     )
-    report = _make_report(previous, database_path, computed, reused, skipped)
+    report = _make_report(previous, database_path, computed, reused, skipped, missing)
     report["generation"] = generation_key
     report["applied"] = bool(output_path)
     report_path = os.path.join(generation_dir, "report.json")
     atomic_write_json(report_path, report)
 
     if output_path:
+        status(f"Writing aligner database to {output_path}...")
         with open(database_path, "rb") as handle:
             atomic_write_bytes(output_path, handle.read())
         atomic_write_json(
