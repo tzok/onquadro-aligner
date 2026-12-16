@@ -98,6 +98,34 @@ def test_non_exact_short_diagonal_loop_remains_not_viable():
     assert label == "not_viable"
 
 
+def test_viability_assessment_explains_kind_of_rejection():
+    assessment = find.viability_assessment(3, 3, 3, "-ld+l", 3)
+    assert assessment.label == "not_viable"
+    assert assessment.code == "hard_constraint"
+    assert "diagonal" in assessment.explanation
+    assert "at least 4 nt" in assessment.explanation
+
+
+def test_viability_assessment_explains_marginal_table_rule():
+    assessment = find.viability_assessment(3, 3, 3, "-l-l-p", 3)
+    assert assessment.label == "marginal"
+    assert "equilibrium/mix" in assessment.explanation
+    assert "3-3-3" in assessment.explanation
+
+
+def test_cli_explain_prints_assessment(capsys):
+    row = {
+        "Input sequence": "GGG",
+        "QRS": "abc",
+        "Viability": "not_viable",
+        "Viability explanation": "A concrete reason.",
+        "template": "example",
+    }
+    find.print_results([row], explain=True)
+    output = capsys.readouterr().out
+    assert "not_viable: A concrete reason. [example]" in output
+
+
 def test_missing_template_annotations_fall_back_to_dots():
     obj = {"qrs": [1, 1, 1, 1], "description": ["A", "", "", "", ""], "g4c": {}}
     assert find.template_annotations("AGGGA", (1, 2, 3, 4), obj) == (

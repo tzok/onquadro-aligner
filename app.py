@@ -216,6 +216,21 @@ def main():
         selected_idx = selected_rows[0]
         row = result[selected_idx]
         st.divider()
+        st.subheader(f"Why this match is rated {row['Viability']}")
+        explanation = row.get("Viability explanation", "No explanation available.")
+        if row["Viability"] == "viable":
+            st.success(explanation)
+        elif row["Viability"] in ("not_viable", "marginal"):
+            st.warning(explanation)
+        else:
+            st.info(explanation)
+        details = []
+        if row["Loop lengths"]:
+            details.append(f"query loops {row['Loop lengths']} nt")
+        if row["Topology"]:
+            details.append(f"template topology {row['Topology']}")
+        if details:
+            st.caption("; ".join(details).capitalize() + ".")
         st.subheader(f"g4composer output — {row['template']}")
         content = build_g4composer_content(row)
         if content:
